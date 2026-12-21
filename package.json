@@ -1,0 +1,20 @@
+{
+  "name": "streetflo",
+  "description": "A two-player co-op browser game about building an ice cream cart and sharing one budget.",
+  "version": "1.0.0",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite --config vite/config.dev.mjs",
+    "build": "vite build --config vite/config.prod.mjs"
+  },
+  "devDependencies": {
+    "typescript": "~5.7.2",
+    "vite": "^6.3.1"
+  },
+  "dependencies": {
+    "@colyseus/sdk": "^0.18.10",
+    "colyseus.js": "^0.16.22",
+    "phaser": "4.0.0",
+    "terser": "^5.39.0"
+  }
+}
