@@ -1,5 +1,6 @@
 import { Scene } from "phaser";
 import { FONT, INK } from "../game/theme";
+import { getState, sceneForPhase, tryRestoreSession } from "../net/session";
 
 const IMAGES = [
     "tileset",
@@ -55,10 +56,18 @@ export class BootScene extends Scene {
     }
 
     create() {
-        const go = () => this.scene.start("Lobby");
+        const go = async () => {
+            const restored = await tryRestoreSession();
+            if (restored) {
+                const phase = getState()?.phase ?? "waiting";
+                this.scene.start(sceneForPhase(phase));
+                return;
+            }
+            this.scene.start("Lobby");
+        };
         const fonts = document.fonts;
         if (!fonts) {
-            go();
+            void go();
             return;
         }
         const ready = Promise.all([
@@ -66,6 +75,6 @@ export class BootScene extends Scene {
             fonts.load("12px 'Press Start 2P'"),
         ]);
         const timeout = new Promise((resolve) => window.setTimeout(resolve, 2500));
-        Promise.race([ready, timeout]).then(go).catch(go);
+        Promise.race([ready, timeout]).then(() => go()).catch(() => go());
     }
 }

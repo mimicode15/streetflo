@@ -17,8 +17,9 @@ import {
     buildMap,
     type Spot,
 } from "../game/level1";
+import { debugEnabled } from "../game/debug";
 import { FONT, INK } from "../game/theme";
-import { getState, pushToast, session, type NetState } from "../net/session";
+import { dropStreetForDebug, getState, pushToast, session, type NetState } from "../net/session";
 
 interface Remote {
     sprite: Phaser.GameObjects.Sprite;
@@ -194,7 +195,7 @@ export class GameScene extends Scene {
         const state = getState();
         if (!state) return;
 
-        if ((state.phase === "success" || state.phase === "fail") && !this.leaving) {
+        if ((state.phase === "success" || state.phase === "fail" || state.phase === "aborted") && !this.leaving) {
             this.leaving = true;
             this.scene.stop("UI");
             this.cameras.main.fadeOut(240, 42, 32, 22);
@@ -202,7 +203,7 @@ export class GameScene extends Scene {
             return;
         }
 
-        const playing = state.phase === "playing" && !session.paused;
+        const playing = state.phase === "playing" && !state.clockPaused && !session.paused;
         if (!playing || session.chatting) this.local.setVelocity(0, 0);
         else this.applyMove(time);
 
@@ -218,8 +219,8 @@ export class GameScene extends Scene {
         this.syncRemotes(state);
         this.updateSpots(state);
         this.noteChanges(state);
-        session.hint = state.phase === "playing" ? this.makeHint(state) : "";
-        this.sendPosition(time, state.phase === "playing" && !session.paused);
+        session.hint = state.phase === "playing" && !state.clockPaused ? this.makeHint(state) : "";
+        this.sendPosition(time, state.phase === "playing" && !state.clockPaused && !session.paused);
     }
 
     private plantTrees(grid: number[][]) {
@@ -308,7 +309,7 @@ export class GameScene extends Scene {
             }
 
             const distance = Math.hypot(player.x - this.local.x, player.y - this.local.y);
-            const fade = Math.min(1, Math.max(0, (SIGHT - distance) / 24));
+            const fade = player.connected === false ? 0 : Math.min(1, Math.max(0, (SIGHT - distance) / 24));
             const who = player.role === "builder" ? "mia" : "sam";
             remote.sprite.setTexture(this.kidTexture(who, player.facing || "down"));
             if (fade <= 0) {
@@ -483,6 +484,14 @@ export class GameScene extends Scene {
             sfx.click();
             return;
         }
+        if (debugEnabled() && (event.key === "t" || event.key === "T")) {
+            session.room?.send("debugSkip", {});
+            return;
+        }
+        if (debugEnabled() && (event.key === "x" || event.key === "X")) {
+            void dropStreetForDebug();
+            return;
+        }
         if (session.paused) return;
 
         if (event.key === "Enter") {
@@ -491,7 +500,7 @@ export class GameScene extends Scene {
         }
 
         const state = getState();
-        if (!state || state.phase !== "playing") return;
+        if (!state || state.phase !== "playing" || state.clockPaused) return;
 
         if (event.key === "e" || event.key === "E" || event.key === " ") {
             this.tryInteract();

@@ -5,7 +5,9 @@ import {
   playground,
   createRouter,
   createEndpoint,
+  matchMaker,
 } from "colyseus";
+import { normalizeParkCode } from "./rooms/parkCode.js";
 
 /**
  * Import your Room files
@@ -20,7 +22,7 @@ const server = defineServer({
    */
   rooms: {
     my_room: defineRoom(MyRoom),
-    street_level1: defineRoom(StreetRoom),
+    street_level1: defineRoom(StreetRoom).filterBy(["roomCode"]),
   },
 
   /**
@@ -44,6 +46,30 @@ const server = defineServer({
 
     app.get("/hi", (req, res) => {
       res.send("It's time to kick ass and chew bubblegum!");
+    });
+
+    // Browser lobby lookup. Join-by-code uses this so a full park can say
+    // "Room Full" instead of the generic matchmaking miss.
+    app.get("/api/park/:code", async (req, res) => {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      const roomCode = normalizeParkCode(String(req.params.code ?? ""));
+      if (roomCode.length !== 4) {
+        res.status(400).json({ error: "invalid", roomCode });
+        return;
+      }
+      const rooms = await matchMaker.query({ name: "street_level1" });
+      const room = rooms.find((entry) => entry.metadata?.roomCode === roomCode);
+      if (!room) {
+        res.status(404).json({ error: "missing", roomCode });
+        return;
+      }
+      res.json({
+        roomId: room.roomId,
+        roomCode,
+        clients: room.clients,
+        locked: room.locked,
+        phase: room.metadata?.phase ?? "waiting",
+      });
     });
 
     /**

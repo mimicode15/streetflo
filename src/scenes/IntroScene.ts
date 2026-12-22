@@ -2,7 +2,7 @@ import { Scene } from "phaser";
 import { sfx, unlockAudio } from "../game/audio";
 import { fadeTo } from "../game/flow";
 import { CORAL, FONT, INK, TEAL } from "../game/theme";
-import { findPlayers, getState, joinStreet, session } from "../net/session";
+import { findPlayers, getState, session } from "../net/session";
 
 const LINES: { who: "Mia" | "Sam"; text: string }[] = [
     { who: "Mia", text: "It is a hot day in the park. Let's sell ice cream together." },
@@ -11,13 +11,12 @@ const LINES: { who: "Mia" | "Sam"; text: string }[] = [
     { who: "Sam", text: "We only have $24. I should compare prices before we spend." },
 ];
 
-// Short story, then both windows join the same room. The park starts only
-// after the second kid is in, so nobody shops alone.
+// Short story after the lobby has already seated Mia or Sam. The park clock
+// starts only after both kids press Let's go.
 export class IntroScene extends Scene {
     private line = 0;
     private atEnd = false;
-    private joining = false;
-    private joined = false;
+    private readySent = false;
     private started = false;
 
     private speech!: Phaser.GameObjects.Text;
@@ -35,9 +34,13 @@ export class IntroScene extends Scene {
     create() {
         this.line = 0;
         this.atEnd = false;
-        this.joining = false;
-        this.joined = false;
+        this.readySent = false;
         this.started = false;
+
+        if (!session.room) {
+            this.scene.start("Lobby");
+            return;
+        }
 
         this.cameras.main.fadeIn(240, 42, 32, 22);
         this.cameras.main.setBackgroundColor("#8ecae6");
@@ -87,7 +90,7 @@ export class IntroScene extends Scene {
         this.go.on("pointerdown", () => {
             unlockAudio();
             sfx.click();
-            void this.join();
+            this.markReady();
         });
 
         const skip = this.add.text(900, 24, "Skip", {
@@ -103,7 +106,7 @@ export class IntroScene extends Scene {
         zone.setDepth(-1);
         zone.on("pointerdown", () => {
             if (!this.atEnd) this.advance();
-            else void this.join();
+            else this.markReady();
         });
 
         const keyboard = this.input.keyboard;
@@ -115,28 +118,39 @@ export class IntroScene extends Scene {
     }
 
     update() {
-        if (!this.joined || this.started) return;
         const state = getState();
         if (!state) return;
 
-        const { me } = findPlayers(state);
+        const { me, partner } = findPlayers(state);
         if (me?.role === "builder" || me?.role === "finance") session.role = me.role;
+        if (me?.ready) this.readySent = true;
 
-        this.prompt.setVisible(false);
-        this.status.setVisible(true);
         if (state.phase === "playing") {
-            this.started = true;
-            this.time.delayedCall(0, () => {
-                if (this.scene.isActive("Intro")) fadeTo(this, "Game");
-            });
+            this.leaveIntro("Game");
             return;
         }
 
-        const who = session.role === "finance" ? "Sam, who watches the money" : "Mia, the builder";
-        const code = session.room?.roomId ?? "";
-        this.status.setText(`You are ${who}. Waiting for a partner.\nOpen a second window. Park code ${code}`);
+        if (state.phase === "success" || state.phase === "fail" || state.phase === "aborted") {
+            this.leaveIntro("Result");
+            return;
+        }
+
+        if (this.started) return;
+
+        if (!this.readySent) return;
+
+        this.prompt.setVisible(false);
+        this.status.setVisible(true);
         this.go.setVisible(false);
         this.go.disableInteractive();
+
+        const who = session.role === "finance" ? "Sam, who watches the money" : "Mia, the builder";
+        const code = state.roomCode || session.roomCode;
+        const partnerHere = Boolean(partner?.connected);
+        const wait = partnerHere
+            ? "Waiting for your partner to finish the story..."
+            : "Waiting for partner to arrive at the park...";
+        this.status.setText(`You are ${who}. Park code ${code}\n${wait}`);
     }
 
     private caption(color: string): Phaser.Types.GameObjects.Text.TextStyle {
@@ -147,7 +161,7 @@ export class IntroScene extends Scene {
         if (event.repeat) return;
         if (event.key !== " " && event.key !== "Enter") return;
         if (!this.atEnd) this.advance();
-        else void this.join();
+        else this.markReady();
     };
 
     private showLine() {
@@ -182,23 +196,20 @@ export class IntroScene extends Scene {
         this.go.setInteractive({ useHandCursor: true });
     }
 
-    private async join() {
-        if (!this.atEnd || this.joining || this.joined) return;
-        this.joining = true;
+    private markReady() {
+        if (!this.atEnd || this.readySent) return;
+        this.readySent = true;
         this.go.disableInteractive();
+        session.room?.send("ready", {});
         this.status.setVisible(true);
-        this.status.setText("Looking for your partner…");
-        try {
-            await joinStreet();
-            this.joined = true;
-        } catch (error) {
-            this.joining = false;
-            this.go.setVisible(true);
-            this.go.setInteractive({ useHandCursor: true });
-            const detail = error instanceof Error ? error.message : "";
-            this.status.setText(detail
-                ? `Can't reach the server. In the server folder, run npm start.\n(${detail})`
-                : "Can't reach the server. In the server folder, run npm start.");
-        }
+        this.status.setText("Waiting for partner to arrive at the park...");
+    }
+
+    private leaveIntro(scene: string) {
+        if (this.started) return;
+        this.started = true;
+        this.time.delayedCall(0, () => {
+            if (this.scene.isActive("Intro")) fadeTo(this, scene);
+        });
     }
 }

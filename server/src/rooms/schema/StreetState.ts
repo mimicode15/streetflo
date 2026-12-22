@@ -7,6 +7,9 @@ import { schema, t, type SchemaType } from "@colyseus/schema";
 export const Player = schema({
     name: t.string().default(""),
     role: t.string().default(""),
+    slot: t.string().default(""),
+    connected: t.boolean().default(true),
+    ready: t.boolean().default(false),
     x: t.number().default(0),
     y: t.number().default(0),
     facing: t.string().default("down"),
@@ -47,9 +50,11 @@ export const StreetState = schema({
     pendingItem: t.string().default(""),
     pendingCost: t.number().default(0),
 
-    // waiting -> playing -> success | fail
+    // waiting -> playing -> success | fail | aborted
     phase: t.string().default("waiting"),
     notice: t.string().default(""),
     failReason: t.string().default(""),
+    roomCode: t.string().default(""),
+    clockPaused: t.boolean().default(true),
 }, "StreetState");
 export type StreetState = SchemaType<typeof StreetState>;

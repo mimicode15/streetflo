@@ -1,5 +1,6 @@
 import { Scene } from "phaser";
 import { sfx } from "../game/audio";
+import { debugEnabled } from "../game/debug";
 import { SIGHT, zoneName } from "../game/level1";
 import { CREAM, CREAM_DIM, CORAL, FONT, GOLD, INK, PIXEL_FONT } from "../game/theme";
 import {
@@ -37,6 +38,8 @@ export class UIScene extends Scene {
     private yes!: Phaser.GameObjects.Text;
     private no!: Phaser.GameObjects.Text;
     private delta!: Phaser.GameObjects.Text;
+    private waitBanner!: Phaser.GameObjects.Text;
+    private debugBadge!: Phaser.GameObjects.Text;
     private pauseBits: Phaser.GameObjects.GameObject[] = [];
     private lastCash = -1;
     private leaving = false;
@@ -68,6 +71,22 @@ export class UIScene extends Scene {
         this.parkCode = this.label(692, 64, 13, "#b7d8d4");
 
         this.delta = this.pixel(92, 16, 12, "#ffb4a2").setAlpha(0);
+        this.waitBanner = this.add.text(480, 118, "", {
+            fontFamily: FONT,
+            fontSize: "18px",
+            color: INK,
+            align: "center",
+            backgroundColor: "#fff6d8",
+            padding: { x: 14, y: 8 },
+            wordWrap: { width: 620 },
+        }).setOrigin(0.5, 0).setVisible(false);
+        this.debugBadge = this.add.text(8, 96, "", {
+            fontFamily: PIXEL_FONT,
+            fontSize: "10px",
+            color: "#fff6d8",
+            backgroundColor: "#1b140f",
+            padding: { x: 6, y: 4 },
+        }).setVisible(debugEnabled());
 
         this.panel(8, 418, 500, 116, 0x3a2a1c);
         this.panel(516, 418, 436, 116, 0x243044);
@@ -142,7 +161,7 @@ export class UIScene extends Scene {
         this.lastCash = state.cash;
 
         const time = formatTime(state.timeLeft);
-        setLine(this.clockText, time);
+        setLine(this.clockText, state.clockPaused ? `${time}  paused` : time);
         this.clockText.setColor(state.timeLeft <= 30 ? CORAL : CREAM);
 
         const role = session.role === "finance" ? "Sam, finance" : "Mia, builder";
@@ -154,24 +173,49 @@ export class UIScene extends Scene {
             const dy = partner.y - me.y;
             const distance = Math.hypot(dx, dy);
             const job = partner.role === "builder" ? "Builder" : "Finance";
-            setLine(this.partnerName, `${partner.name}, ${job}`);
-            const zone = zoneName(partner.x, partner.y);
-            if (distance <= SIGHT) {
-                setLine(this.partnerWhere, `Nearby in ${zone}`);
+            setLine(this.partnerName, `${partner.name}, ${job}${partner.connected ? "" : " · away"}`);
+            if (!partner.connected) {
+                setLine(this.partnerWhere, `${partner.name} disconnected — waiting to reconnect...`);
             } else {
-                const horizontal = Math.abs(dx) >= Math.abs(dy);
-                const way = horizontal ? (dx > 0 ? "east" : "west") : (dy > 0 ? "south" : "north");
-                setLine(this.partnerWhere, `${zone}, far to the ${way}`);
+                const zone = zoneName(partner.x, partner.y);
+                if (distance <= SIGHT) {
+                    setLine(this.partnerWhere, `Nearby in ${zone}`);
+                } else {
+                    const horizontal = Math.abs(dx) >= Math.abs(dy);
+                    const way = horizontal ? (dx > 0 ? "east" : "west") : (dy > 0 ? "south" : "north");
+                    setLine(this.partnerWhere, `${zone}, far to the ${way}`);
+                }
             }
             const texture = `${partner.role === "builder" ? "mia" : "sam"}-down`;
             if (this.portrait.texture.key !== texture) this.portrait.setTexture(texture);
             this.portrait.setVisible(true);
+            this.portrait.setAlpha(partner.connected ? 1 : 0.4);
         } else {
             setLine(this.partnerName, "Partner");
-            setLine(this.partnerWhere, "Waiting to reconnect");
+            setLine(this.partnerWhere, "Waiting for partner to arrive at the park...");
             this.portrait.setVisible(false);
         }
-        setLine(this.parkCode, `Park code  ${session.room?.roomId ?? ""}`);
+        setLine(this.parkCode, `Park code  ${state.roomCode || session.roomCode}`);
+
+        const waiting = state.phase === "playing" && (state.clockPaused || !partner?.connected);
+        if (waiting) {
+            const code = state.roomCode || session.roomCode;
+            const miaOn = slotConnected(state, "mia");
+            const samOn = slotConnected(state, "sam");
+            const line = partner && !partner.connected
+                ? `${partner.name} disconnected — waiting to reconnect...`
+                : "Waiting for partner to arrive at the park...";
+            setLine(this.waitBanner, `Park ${code}   Mia ${miaOn ? "here" : "away"}   Sam ${samOn ? "here" : "away"}\n${line}`);
+            this.waitBanner.setVisible(true);
+        } else {
+            this.waitBanner.setVisible(false);
+        }
+
+        if (debugEnabled()) {
+            const slot = (session.role === "finance" ? "SAM" : "MIA");
+            setLine(this.debugBadge, `PING: ${session.pingMs}ms | ROOM: ${state.roomCode || session.roomCode} | SLOT: ${slot}`);
+            this.debugBadge.setVisible(true);
+        }
 
         const lines: string[] = [];
         for (let i = 0; i < state.chat.length; i++) {
@@ -253,7 +297,7 @@ export class UIScene extends Scene {
         session.paused = false;
         void leaveStreet();
         this.scene.stop("Game");
-        this.scene.start("Intro");
+        this.scene.start("Lobby");
     }
 
     private quit() {
@@ -325,4 +369,12 @@ function formatTime(total: number): string {
     const minutes = Math.floor(seconds / 60);
     const rest = seconds % 60;
     return `${minutes}:${rest.toString().padStart(2, "0")}`;
+}
+
+function slotConnected(state: NetState, slot: string): boolean {
+    let found = false;
+    state.players.forEach((player) => {
+        if (player.slot === slot && player.connected) found = true;
+    });
+    return found;
 }

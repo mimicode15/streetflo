@@ -7,7 +7,7 @@ npm install
 npm start
 ```
 
-The server listens on port 2567. Start the Phaser client from the repo root, then open two browser windows at [http://localhost:8080](http://localhost:8080).
+The server listens on port 2567. Start the Phaser client from the repo root, then open two browser windows at [http://localhost:8080](http://localhost:8080). One window creates a park. The other joins with the 4-letter park code.
 
 ```bash
 npm test

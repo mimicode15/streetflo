@@ -1,5 +1,6 @@
-import { Room, Client } from "colyseus";
+import { CloseCode, Room, Client } from "colyseus";
 import { ChatLine, Player, StreetState } from "./schema/StreetState.js";
+import { uniqueParkCode } from "./parkCode.js";
 import {
     MAP_PIXEL_H,
     MAP_PIXEL_W,
@@ -19,21 +20,25 @@ import {
 } from "./level1.js";
 
 const FACING = new Set(["up", "down", "left", "right"]);
+const DEFAULT_RECONNECT_SECONDS = 30;
+
+type Slot = "mia" | "sam";
 
 // The room is the referee. Each browser walks its own character against the
 // tilemap (so controls feel instant) and reports where it ended up. Spending,
 // collecting, and the clock only change here, then both screens render that.
-export class StreetRoom extends Room<{ state: StreetState }> {
+export class StreetRoom extends Room<{ state: StreetState; metadata: { roomCode: string; phase: string } }> {
     maxClients = 2;
     state = new StreetState();
 
     private lastChat = new Map<string, number>();
+    private reconnectSeconds = DEFAULT_RECONNECT_SECONDS;
 
     messages = {
         move: (client: Client, message: { x?: number; y?: number; facing?: string } = {}) => {
-            if (this.state.phase !== "playing") return;
+            if (!this.roundOpen()) return;
             const player = this.state.players.get(client.sessionId);
-            if (!player) return;
+            if (!player || !player.connected) return;
             if (typeof message.x !== "number" || typeof message.y !== "number") return;
             if (!Number.isFinite(message.x) || !Number.isFinite(message.y)) return;
             // Trust the point if it is still inside the park. Full collision
@@ -54,9 +59,183 @@ export class StreetRoom extends Room<{ state: StreetState }> {
         chat: (client: Client, message: { text?: string } = {}) => {
             this.chat(client, message.text ?? "");
         },
+
+        ready: (client: Client) => {
+            const player = this.state.players.get(client.sessionId);
+            if (!player) return;
+            player.ready = true;
+            this.tryStart();
+        },
+
+        playAgain: (client: Client) => {
+            this.playAgain(client);
+        },
+
+        debugSkip: (client: Client) => {
+            if (process.env.NODE_ENV === "production") return;
+            if (!this.state.players.get(client.sessionId)) return;
+            if (this.state.phase !== "playing") return;
+            this.state.timeLeft = 5;
+            this.state.notice = "Debug: five seconds left on the clock.";
+        },
     };
 
-    onCreate() {
+    async onCreate(options: { reconnectSeconds?: number } = {}) {
+        if (typeof options.reconnectSeconds === "number" && options.reconnectSeconds > 0) {
+            this.reconnectSeconds = options.reconnectSeconds;
+        }
+
+        this.resetEconomy();
+        this.state.phase = "waiting";
+        this.state.clockPaused = true;
+        this.state.roomCode = await uniqueParkCode();
+        await this.setMetadata({ roomCode: this.state.roomCode, phase: "waiting" });
+
+        this.clock.setInterval(() => this.tick(), 1000);
+        console.log(`[street] park ${this.state.roomCode} opened as ${this.roomId}`);
+    }
+
+    async onJoin(client: Client) {
+        if (this.state.phase !== "waiting") {
+            client.leave();
+            return;
+        }
+
+        const role = this.openRole();
+        if (!role) {
+            client.leave();
+            return;
+        }
+
+        const slot: Slot = role === "builder" ? "mia" : "sam";
+        const player = new Player();
+        player.role = role;
+        player.slot = slot;
+        player.connected = true;
+        player.ready = false;
+        player.name = role === "builder" ? "Mia" : "Sam";
+        player.x = SPAWN[role].x;
+        player.y = SPAWN[role].y;
+        player.facing = role === "builder" ? "right" : "left";
+        this.state.players.set(client.sessionId, player);
+        console.log(`[street] ${player.name} joined park ${this.state.roomCode} as ${slot}`);
+
+        if (this.claimedSlots() >= 2) {
+            await this.lock();
+            this.state.notice = "Both kids are here. Finish the story, then the clock starts.";
+        } else {
+            this.state.notice = "Waiting for partner to arrive at the park...";
+        }
+        this.refreshClockGate();
+    }
+
+    async onDrop(client: Client) {
+        const player = this.state.players.get(client.sessionId);
+        if (!player) return;
+
+        player.connected = false;
+        this.refreshClockGate();
+        this.state.notice = `${player.name} disconnected — waiting to reconnect...`;
+        console.log(`[street] ${player.name} dropped from ${this.state.roomCode}`);
+
+        try {
+            await this.allowReconnection(client, this.reconnectSeconds);
+        } catch {
+            // The grace window expired. onLeave finishes the seat.
+        }
+    }
+
+    onReconnect(client: Client) {
+        const player = this.state.players.get(client.sessionId);
+        if (!player) return;
+        player.connected = true;
+        this.state.notice = `${player.name} is back at the park.`;
+        this.refreshClockGate();
+        this.tryStart();
+        console.log(`[street] ${player.name} reconnected to ${this.state.roomCode}`);
+    }
+
+    async onLeave(client: Client, code?: number) {
+        const player = this.state.players.get(client.sessionId);
+        this.lastChat.delete(client.sessionId);
+        if (!player) return;
+
+        // A drop that later times out already marked the player disconnected.
+        // A consented leave still has connected === true here.
+        const consented = code === CloseCode.CONSENTED;
+        if (player.connected && !consented) {
+            player.connected = false;
+        }
+
+        if (this.state.phase === "waiting") {
+            this.state.players.delete(client.sessionId);
+            if (this.claimedSlots() < 2 && this.locked) await this.unlock();
+            this.state.notice = "Waiting for partner to arrive at the park...";
+            this.refreshClockGate();
+            return;
+        }
+
+        if (this.state.phase === "playing") {
+            player.connected = false;
+            this.abort("Your partner left the park — return to lobby or start a new room");
+            return;
+        }
+
+        player.connected = false;
+        this.refreshClockGate();
+    }
+
+    onDispose() {
+        console.log(`[street] park ${this.state.roomCode || this.roomId} closed`);
+    }
+
+    private playAgain(client: Client) {
+        if (!this.state.players.get(client.sessionId)) return;
+        if (this.state.phase !== "success" && this.state.phase !== "fail") return;
+        if (!this.bothConnected()) {
+            this.state.notice = "Play Again needs both Mia and Sam in the park.";
+            return;
+        }
+
+        this.resetEconomy();
+        while (this.state.chat.length > 0) this.state.chat.shift();
+        this.state.players.forEach((player) => {
+            const role = player.role === "finance" ? "finance" : "builder";
+            player.x = SPAWN[role].x;
+            player.y = SPAWN[role].y;
+            player.facing = role === "builder" ? "right" : "left";
+            player.ready = true;
+            player.connected = true;
+        });
+        this.state.phase = "playing";
+        this.state.clockPaused = false;
+        this.state.notice = "New round. Mia builds the cart. Sam watches the money.";
+        void this.setMetadata({ roomCode: this.state.roomCode, phase: "playing" });
+    }
+
+    private tryStart() {
+        if (this.state.phase !== "waiting") return;
+        if (!this.bothConnected() || !this.bothReady()) return;
+        this.state.phase = "playing";
+        this.state.timeLeft = ROUND_SECONDS;
+        this.state.clockPaused = false;
+        this.state.notice = "Mia builds the cart. Sam watches the money. Walk close to see each other, or use chat.";
+        void this.setMetadata({ roomCode: this.state.roomCode, phase: "playing" });
+    }
+
+    private abort(reason: string) {
+        if (this.state.phase !== "playing" && this.state.phase !== "waiting") return;
+        this.state.phase = "aborted";
+        this.state.clockPaused = true;
+        this.state.pendingItem = "";
+        this.state.pendingCost = 0;
+        this.state.failReason = reason;
+        this.state.notice = reason;
+        void this.lock();
+        void this.setMetadata({ roomCode: this.state.roomCode, phase: "aborted" });
+    }
+
+    private resetEconomy() {
         this.state.cash = START_CASH;
         this.state.timeLeft = ROUND_SECONDS;
         this.state.priceWheels = PRICE_WHEELS;
@@ -64,43 +243,26 @@ export class StreetRoom extends Room<{ state: StreetState }> {
         this.state.priceStickers = PRICE_STICKERS;
         this.state.ingredientPrice = PRICE_INGREDIENTS;
         this.state.salePrice = SALE_PRICE;
-
-        this.clock.setInterval(() => this.tick(), 1000);
+        this.state.wood = false;
+        this.state.wheels = false;
+        this.state.cooler = false;
+        this.state.ingredients = false;
+        this.state.cartBuilt = false;
+        this.state.rivalIntel = false;
+        this.state.stickers = false;
+        this.state.pendingItem = "";
+        this.state.pendingCost = 0;
+        this.state.failReason = "";
+        this.state.notice = "";
     }
 
-    onJoin(client: Client) {
-        const role = this.openRole();
-        if (!role) {
-            client.leave();
-            return;
-        }
-
-        const player = new Player();
-        player.role = role;
-        player.name = role === "builder" ? "Mia" : "Sam";
-        player.x = SPAWN[role].x;
-        player.y = SPAWN[role].y;
-        player.facing = role === "builder" ? "right" : "left";
-        this.state.players.set(client.sessionId, player);
-        console.log(`[street] ${player.name} joined ${this.roomId} as ${role}`);
-
-        if (this.playerCount() >= 2 && this.state.phase === "waiting") {
-            this.state.phase = "playing";
-            this.state.timeLeft = ROUND_SECONDS;
-            this.state.notice = "Mia builds the cart. Sam watches the money. Walk close to see each other, or use chat.";
-        }
+    private refreshClockGate() {
+        const live = this.state.phase === "playing" && this.bothConnected();
+        this.state.clockPaused = !live;
     }
 
-    onLeave(client: Client) {
-        this.state.players.delete(client.sessionId);
-        this.lastChat.delete(client.sessionId);
-        if (this.state.phase === "playing") {
-            this.state.notice = "Your partner disconnected. They can rejoin this park.";
-        }
-    }
-
-    onDispose() {
-        console.log(`[street] room ${this.roomId} closed`);
+    private roundOpen(): boolean {
+        return this.state.phase === "playing" && !this.state.clockPaused;
     }
 
     private openRole(): Role | null {
@@ -115,7 +277,7 @@ export class StreetRoom extends Room<{ state: StreetState }> {
         return null;
     }
 
-    private playerCount(): number {
+    private claimedSlots(): number {
         let count = 0;
         this.state.players.forEach(() => {
             count += 1;
@@ -123,8 +285,28 @@ export class StreetRoom extends Room<{ state: StreetState }> {
         return count;
     }
 
+    private bothConnected(): boolean {
+        let mia = false;
+        let sam = false;
+        this.state.players.forEach((player) => {
+            if (player.slot === "mia" && player.connected) mia = true;
+            if (player.slot === "sam" && player.connected) sam = true;
+        });
+        return mia && sam;
+    }
+
+    private bothReady(): boolean {
+        let mia = false;
+        let sam = false;
+        this.state.players.forEach((player) => {
+            if (player.slot === "mia" && player.ready) mia = true;
+            if (player.slot === "sam" && player.ready) sam = true;
+        });
+        return mia && sam;
+    }
+
     private tick() {
-        if (this.state.phase !== "playing") return;
+        if (!this.roundOpen()) return;
         this.state.timeLeft = Math.max(0, this.state.timeLeft - 1);
         if (this.state.timeLeft === 60) {
             this.state.notice = "One minute left. Finish the parts you still need.";
@@ -135,9 +317,9 @@ export class StreetRoom extends Room<{ state: StreetState }> {
     }
 
     private interact(client: Client, target: string) {
-        if (this.state.phase !== "playing") return;
+        if (!this.roundOpen()) return;
         const player = this.state.players.get(client.sessionId);
-        if (!player || !isSpotId(target)) return;
+        if (!player || !player.connected || !isSpotId(target)) return;
 
         if (this.state.pendingItem) {
             client.send("toast", { text: "Finish the money choice first. Sam can press Yes or No." });
@@ -206,7 +388,7 @@ export class StreetRoom extends Room<{ state: StreetState }> {
     }
 
     private decide(client: Client, yes: boolean) {
-        if (this.state.phase !== "playing") return;
+        if (!this.roundOpen()) return;
         const player = this.state.players.get(client.sessionId);
         if (!player || player.role !== "finance") {
             client.send("toast", { text: "Only Sam can say yes or no to spending." });
@@ -344,12 +526,14 @@ export class StreetRoom extends Room<{ state: StreetState }> {
     private finish(phase: "success" | "fail", reason: string) {
         if (this.state.phase !== "playing") return;
         this.state.phase = phase;
+        this.state.clockPaused = true;
         this.state.pendingItem = "";
         this.state.pendingCost = 0;
         if (phase === "fail") this.state.failReason = reason;
         else this.state.notice = reason;
-        // Explicit lock so a finished park is not reused by the next pair.
-        // A full room auto-locks, but that lock opens again when someone leaves.
-        this.lock();
+        // Keep the park locked so a third tab cannot take a finished seat.
+        // Play Again reuses this same room and park code.
+        void this.lock();
+        void this.setMetadata({ roomCode: this.state.roomCode, phase });
     }
 }

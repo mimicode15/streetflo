@@ -47,12 +47,13 @@ The client opens at [http://localhost:8080](http://localhost:8080).
 
 ## Play a round
 
-1. Open [http://localhost:8080](http://localhost:8080) in two browser windows.
-2. In each window, choose **Start Game**, read or skip the intro, then press **Let's go**.
-3. The first window to join is **Mia**, the builder. The second window is **Sam**, who handles finance.
-4. Both windows should show the same park code, the same cash, and the same clock.
+1. Open [http://localhost:8080](http://localhost:8080) in two browser windows. Use a regular window and an Incognito window so each kid keeps a separate session.
+2. In the first window, choose **Create Park Room**. That kid is **Mia**, the builder. Share the 4-letter park code.
+3. In the second window, choose **Join with Park Code**, type the code, and join as **Sam**, who handles finance.
+4. Both windows read or skip the intro, then press **Let's go**. The clock starts only after both kids are ready.
+5. Both windows should show the same park code, the same cash, and the same clock.
 
-The park starts only after both kids are in.
+If a window refreshes, StreetFlo tries to put that kid back in the same seat for 30 seconds. The other window waits with the clock paused. After a win or a loss, **Play Again Together** resets the same park for both kids.
 
 ### Roles
 
@@ -84,9 +85,9 @@ Leave stickers unless you are sure the cart can still be finished.
 | `Esc` | Cancel chat, or pause |
 | `P` | Pause your screen |
 
-Pause is local. Your partner can still walk, and the park clock keeps going.
+Pause is local. Your partner can still walk, and the park clock keeps going unless someone has disconnected.
 
-The pause menu can resume, restart the intro, or quit to the title screen. After a win or a loss, **Play Again** and **Main Menu** both return to the title screen so the next pair can join a fresh room.
+The pause menu can resume, leave for a new park, or quit to the title screen. After a win or a loss, **Play Again Together** resets the shared jar, cart, and clock for both kids in the same room. **Main Menu** leaves the park.
 
 ## Win and lose
 
